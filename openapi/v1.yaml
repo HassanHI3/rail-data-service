@@ -1,0 +1,284 @@
+openapi: 3.0.3
+info:
+  title: Rail Data Service API
+  version: 1.0.0
+  description: |
+    Live UK train running data from the Darwin Push Port.
+
+    Every endpoint except `/v1/health` needs an `x-api-key` header. Ask the
+    service owner for a key.
+
+    Versioning: anything under `/v1` only ever gets additive changes (new
+    fields, new endpoints). Removing or renaming a field means a `/v2`.
+servers:
+  - url: https://{apiId}.execute-api.eu-west-2.amazonaws.com
+    variables:
+      apiId:
+        default: replace-me
+security:
+  - apiKey: []
+
+paths:
+  /v1/health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /v1/services/{rid}:
+    get:
+      summary: Latest state of one train
+      description: |
+        Everything known about a service: planned, estimated and actual times
+        at each calling point, platforms, delays and cancellation. Data is
+        kept for a few days after the service runs.
+      parameters:
+        - name: rid
+          in: path
+          required: true
+          description: Darwin RTTI ID, e.g. 202612087654321
+          schema:
+            type: string
+            pattern: "^[0-9]{10,20}$"
+      responses:
+        "200":
+          description: Service found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Service"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/stations/{code}/departures:
+    get:
+      summary: Departure board for a station
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: CRS code (e.g. KGX) or TIPLOC (e.g. KNGX)
+          schema:
+            type: string
+        - name: date
+          in: query
+          description: Service start date, defaults to today (UTC)
+          schema:
+            type: string
+            format: date
+        - name: from
+          in: query
+          description: Earliest planned time, HH:MM
+          schema:
+            type: string
+            pattern: "^[0-9]{2}:[0-9]{2}$"
+            default: "00:00"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+      responses:
+        "200":
+          description: Departures, in planned time order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DepartureBoard"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid API key
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          example: bad_request
+        message:
+          type: string
+
+    Location:
+      type: object
+      properties:
+        tiploc:
+          type: string
+          example: KNGX
+        plannedArrival:
+          type: string
+          nullable: true
+          example: "08:09"
+        plannedDeparture:
+          type: string
+          nullable: true
+          example: "08:10"
+        workingArrival:
+          type: string
+          nullable: true
+        workingDeparture:
+          type: string
+          nullable: true
+        workingPass:
+          type: string
+          nullable: true
+        estimated:
+          type: string
+          nullable: true
+          example: "08:26"
+        actual:
+          type: string
+          nullable: true
+        platform:
+          type: string
+          nullable: true
+          example: "4"
+        delayMinutes:
+          type: integer
+          nullable: true
+          description: Actual (or estimated) minus planned. Negative = early.
+        cancelled:
+          type: boolean
+
+    Service:
+      type: object
+      properties:
+        rid:
+          type: string
+        uid:
+          type: string
+          nullable: true
+        ssd:
+          type: string
+          format: date
+          nullable: true
+        toc:
+          type: string
+          nullable: true
+          example: GR
+        trainId:
+          type: string
+          nullable: true
+          example: 1A99
+        origin:
+          type: string
+          nullable: true
+        destination:
+          type: string
+          nullable: true
+        cancelled:
+          type: boolean
+        cancelReason:
+          type: string
+          nullable: true
+          description: Darwin reason code
+        lateReason:
+          type: string
+          nullable: true
+          description: Darwin reason code
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        locations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Location"
+
+    Departure:
+      type: object
+      properties:
+        rid:
+          type: string
+        uid:
+          type: string
+          nullable: true
+        toc:
+          type: string
+          nullable: true
+        tiploc:
+          type: string
+        origin:
+          type: string
+          nullable: true
+        destination:
+          type: string
+          nullable: true
+        plannedDeparture:
+          type: string
+          nullable: true
+        plannedArrival:
+          type: string
+          nullable: true
+        estimated:
+          type: string
+          nullable: true
+        actual:
+          type: string
+          nullable: true
+        platform:
+          type: string
+          nullable: true
+        delayMinutes:
+          type: integer
+          nullable: true
+        cancelled:
+          type: boolean
+
+    DepartureBoard:
+      type: object
+      properties:
+        station:
+          type: string
+        tiplocs:
+          type: array
+          items:
+            type: string
+        date:
+          type: string
+          format: date
+        departures:
+          type: array
+          items:
+            $ref: "#/components/schemas/Departure"
