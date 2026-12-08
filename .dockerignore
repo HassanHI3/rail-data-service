@@ -1,0 +1,7 @@
+.git
+.github
+infra
+docs
+tests
+**/__pycache__
+**/.terraform
