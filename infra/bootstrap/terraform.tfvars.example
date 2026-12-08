@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars and fill in.
+github_repo      = "HassanHI3/rail-data-service"
+budget_email     = "you@example.com"
+budget_limit_gbp = 30
