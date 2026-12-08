@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars for local runs. CI passes these as -var flags
+# from GitHub repository variables instead.
+kafka_bootstrap_servers = "pkc-xxxxx.europe-west2.gcp.confluent.cloud:9092"
+kafka_group_id          = "SC-xxxx"
+alert_email             = "you@example.com"
