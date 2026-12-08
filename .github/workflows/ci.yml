@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: python -m pytest -q
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+      - run: terraform fmt -check -recursive -diff infra
+      - name: validate bootstrap
+        working-directory: infra/bootstrap
+        run: terraform init -backend=false -input=false && terraform validate
+      - name: validate main
+        working-directory: infra/main
+        run: terraform init -backend=false -input=false && terraform validate
+
+  # Only runs once the AWS side is bootstrapped and the repo variables are set.
+  plan:
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    needs: [python, terraform]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: infra/main
+    env:
+      TF_VAR_kafka_bootstrap_servers: ${{ vars.KAFKA_BOOTSTRAP_SERVERS }}
+      TF_VAR_kafka_group_id: ${{ vars.KAFKA_GROUP_ID }}
+      TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: eu-west-2
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+      - name: current image tag
+        # Plan against what's deployed so the diff only shows real changes.
+        run: |
+          tag=$(aws ecs describe-task-definition --task-definition rail-data-prod-ingestor \
+            --query 'taskDefinition.containerDefinitions[0].image' --output text 2>/dev/null | sed 's/.*://' || true)
+          echo "TF_VAR_ingestor_image_tag=${tag:-latest}" >> "$GITHUB_ENV"
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - id: plan
+        run: terraform plan -input=false -no-color -lock=false -out=tfplan
+      - name: comment plan on PR
+        run: |
+          {
+            echo '### terraform plan'
+            echo '```'
+            terraform show -no-color tfplan | tail -c 60000
+            echo '```'
+          } > plan.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file plan.md --edit-last \
+            || gh pr comment ${{ github.event.pull_request.number }} --body-file plan.md
+        env:
+          GH_TOKEN: ${{ github.token }}
