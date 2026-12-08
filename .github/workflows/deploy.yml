@@ -1,0 +1,85 @@
+name: deploy
+
+# Manual on purpose: nothing gets applied (or costs money) until someone
+# presses "Run workflow" on main and reads the plan output.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply the plan (untick to just see the plan)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: eu-west-2
+  ECR_REPO: rail-data-prod-ingestor
+  TF_VAR_kafka_bootstrap_servers: ${{ vars.KAFKA_BOOTSTRAP_SERVERS }}
+  TF_VAR_kafka_group_id: ${{ vars.KAFKA_GROUP_ID }}
+  TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+  TF_VAR_ingestor_image_tag: ${{ github.sha }}
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13"
+
+      - name: terraform init
+        working-directory: infra/main
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      # First run only: the image needs somewhere to go before the service
+      # can point at it.
+      - name: make sure the ECR repo exists
+        working-directory: infra/main
+        run: |
+          if ! aws ecr describe-repositories --repository-names "$ECR_REPO" >/dev/null 2>&1; then
+            terraform apply -input=false -auto-approve \
+              -target=aws_ecr_repository.ingestor -target=aws_ecr_lifecycle_policy.ingestor
+          fi
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: build and push ingestor (arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ingestor/Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPO }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: terraform plan
+        working-directory: infra/main
+        run: terraform plan -input=false -out=tfplan
+
+      - name: terraform apply
+        if: inputs.apply
+        working-directory: infra/main
+        run: terraform apply -input=false tfplan
